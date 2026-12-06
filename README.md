@@ -1,6 +1,5 @@
 # CS329Z_project: Learning Agents in Stardew Valley
-
-We compare three agents: **A** creates reusable skills, **B** adds daily planning
+In this Project, we compare three agents: **A** creates reusable skills, **B** adds daily planning
 and reflection, and **C** adds structured economic beliefs. All use the same game
 API, observations, and evaluation.
 
@@ -8,7 +7,7 @@ Run all commands from the repository root in **Windows PowerShell**.
 
 ## 1. Prerequisites
 
-- **Stardew Valley**, launched once before installing mods.
+- **Stardew Valley**, Install the image (through Steam or other channels) and launched once before installing mods.
 - **[SMAPI](https://smapi.io/)** installed in the game directory
   ([Windows guide](https://stardewvalleywiki.com/Modding:Installing_SMAPI_on_Windows)).
 - **[StarDojoMod](https://www.nexusmods.com/stardewvalley/mods/34175)**:
@@ -26,7 +25,6 @@ Clone this repository, open a Conda-enabled PowerShell terminal in its root, and
 conda create -n cs329z_project python=3.10.9 -y
 conda activate cs329z_project
 python -m pip install --no-user -r project/requirements.txt
-if (-not (Test-Path project/.env)) { Copy-Item project/.env.example project/.env }
 ```
 
 Skip `conda create` if the environment already exists. Keep its name
@@ -65,7 +63,7 @@ loaded successfully.
 | **B** | A + daily planning, skill review, and free-form reflection | `project.run_hybrid_reflection` |
 | **C** | B + structured economic beliefs, uncertainty, and evidence | `project.run_hybrid_economics` |
 
-**Before each run**, prepare the same starting farm. This creates and loads a
+**Before each run**, prepare the same starting setting. This creates and loads a
 separate save copy, initializes the experimental fixture, and sets cash to 500 gold:
 
 ```powershell
