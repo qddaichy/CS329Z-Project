@@ -54,7 +54,7 @@ class DailyExperience:
             self.previous = after
             return
         before = self.previous
-        new_day = not self.days or self.days[-1]["date"] != after["date"]
+        new_day = not self.days or self.days[-1]["date"] != after["date"] or self.days[-1].get('rolled_back', False)
         if new_day:
             self.days.append({"date": after["date"], "start": after, "end": after,
                               "actions": Counter(), "failures": 0, "events": []})
@@ -77,7 +77,7 @@ class DailyExperience:
                   "before": before, "after": after, "observed_cash_delta": delta,
                   "crossed_day": bool(before and before["date"] != after["date"])}
         # Attribute a cross-day action to its starting day, retaining the next-day outcome.
-        owner = self.days[-2] if record["crossed_day"] and len(self.days) > 1 else day
+        owner = self.days[-2] if record["crossed_day"] and len(self.days) > 1 and not self.days[-2].get('rolled_back') else day
         owner["events"].append(record)
         owner["actions"][action] += 1
         owner["failures"] += int(result.get("ok") is False or result.get("return_value") is False)
@@ -85,8 +85,9 @@ class DailyExperience:
 
     def context(self, review=False):
         days = []
-        for day in self.days[-2:]:
-            current = day is self.days[-1]
+        active_days = [day for day in self.days if not day.get('rolled_back')]
+        for day in active_days[-2:]:
+            current = day is active_days[-1]
             count = 12 if review else (3 if current else 0)
             events = day["events"][-count:] if count else []
             receipts = sum(max(0, e['observed_cash_delta'] or 0) for e in day['events'])
@@ -109,7 +110,10 @@ class DailyExperience:
                          "events": events, "omitted_events": len(day["events"]) - len(events)})
         result = {"notice": "Observed deltas are not causal profit estimates. Cross-day cash may be shipping settlement. "
                             "This is a partial bounded record; missing evidence is not evidence of no activity.",
-                  "days": days}
+                  "days": days,
+                  "rolled_back_attempts": [{"date": day['date'], "event_count": len(day['events']),
+                      "notice": "Prior attempt observations are retained in memory; their game-state changes were rolled back."}
+                      for day in self.days if day.get('rolled_back')][-3:]}
         # A hard character bound keeps even large inventories/results from growing prompts unboundedly.
         while len(json.dumps(result, ensure_ascii=False)) > 18000 and any(day["events"] for day in days):
             largest = max(days, key=lambda day: len(day["events"]))

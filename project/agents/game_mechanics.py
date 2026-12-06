@@ -1,14 +1,30 @@
 """Shared operational guidance, deliberately excluding economic estimates."""
 
 
-MECHANICS_VERSION = "3"
+MECHANICS_VERSION = "6"
 
 GAME_MECHANICS = """
 Basic game mechanics (not a price or profit guide):
+- If test_event_rules.active is true, the test environment disables festivals,
+  passive events and wedding triggers. Those calendar dates are normal working
+  days. Follow the observed rules and current state rather than expecting a
+  festival map, special schedule or event reward.
 - Equip the appropriate tool before using it: the hoe tills soil, the watering
   can waters soil, the scythe cuts grass and some harvestable crops, the axe
   cuts wood, the pickaxe breaks stones, and a fishing rod casts into water.
   Check the observed target and game result; actions and yields are not guaranteed.
+- The watering can has a finite water supply. If it is empty, refill it
+  before watering again: equip the can, move beside a reachable water source,
+  and use it toward the water. Verify the refill before resuming; do not
+  repeatedly try to water crops with an empty can. The watering observation
+  lists each can by slot with water_left, capacity and is_bottomless.
+  observe_location_details provides candidate refill_points with stand_position,
+  water_position and use_direction; check reachability and actual refill results.
+  Refill points are candidate shores, not guaranteed clear routes: inspect
+  obstacles and replan or clear necessary debris with the appropriate tool.
+  An empty-can error interrupts a skill: refill first, then repair or retest
+  the skill as needed. Watering success requires the intended soil to become
+  watered; an API acknowledgement or stamina change alone is insufficient.
 - Plant suitable seeds on tilled soil. Most ordinary crops need watering on days
   without rain to grow; mature crops can be harvested, with the required method
   depending on the crop. Check soil and crop observations rather than assuming

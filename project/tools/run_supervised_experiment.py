@@ -34,7 +34,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     recovery_source = None
     recovery_step = None
-    if '--resume-from' in argv:
+    if '--resume-from' in argv and '--resume-through-step' in argv:
         index = argv.index('--resume-from')
         recovery_source = Path(argv[index + 1]).resolve()
         del argv[index:index + 2]
@@ -127,7 +127,10 @@ def main(argv=None):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, target)
                     manifest[str(path.relative_to(PROJECT_ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in [PROJECT_ROOT / 'experiment_runner.py', PROJECT_ROOT / 'llm_client.py', Path(__file__)]:
+        for path in [PROJECT_ROOT / 'experiment_runner.py', PROJECT_ROOT / 'llm_client.py',
+                     PROJECT_ROOT / 'checkpointing.py', PROJECT_ROOT / 'checkpointing_legacy.py',
+                     PROJECT_ROOT / 'tools/resume_experiment.py',
+                     PROJECT_ROOT / 'tools/run_unattended_experiment.py', Path(__file__)]:
             shutil.copy2(path, archived / path.name)
             manifest[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         fixture_paths = sorted((REPO_ROOT / '.tools/profit-test').glob('*/fixture.json'))

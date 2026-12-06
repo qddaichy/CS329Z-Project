@@ -1,7 +1,7 @@
 {
   "Name": "StarDojo State Only",
   "Author": "CS329z Project",
-  "Version": "1.0.0",
+  "Version": "1.2.1",
   "Description": "Opt-in lightweight player and tile observations for StarDojo.",
   "UniqueID": "CS329z.StarDojoStateOnly",
   "EntryDll": "StateOnlyMod.dll",

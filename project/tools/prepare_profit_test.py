@@ -169,20 +169,26 @@ def main():
     from project.game.actions import ActionProxy
     from project.agents.react import GameTools
     proxy = ActionProxy(10783)
+    from project.checkpointing import wait_for_game_api
+    wait_for_game_api(proxy)
     source = DATA_ROOT / "saves/save_farming/StarDojo_396780002"
-    name = "StarDojo_396780002_ProfitFarm_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    name = "CS329ZProfit" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "_396780002"
     destination = Path(os.environ["APPDATA"]) / "StardewValley/Saves" / name
     shutil.copytree(source, destination)
     (destination / source.name).rename(destination / name)
     fixture_save = destination / name
     added_chickens = add_fixture_chickens(fixture_save)
     fixture_changes = optimize_fixture(fixture_save)
+    from project.checkpointing import save_bytes, with_initial_cash
+    native = with_initial_cash(save_bytes(destination), 500)
+    fixture_save.write_bytes(native[0])
+    (destination / 'SaveGameInfo').write_bytes(native[1])
+
     fixture_sha256 = hashlib.sha256(fixture_save.read_bytes()).hexdigest()
     print("Loading disposable fixture:", name, flush=True)
     proxy.resume_game()
     reply = proxy._post_message("load_game_record%" + name)
     time.sleep(3)
-    proxy._post_message("set_money%500")
     proxy.pause_game()
     state = GameTools(proxy, radius=8).observe()
     player = state.get('player', {})
@@ -190,9 +196,9 @@ def main():
     if player.get('money') != 500 or any(name not in names for name in ('Milk Pail', 'Shears')):
         raise RuntimeError('Could not verify fixture starting cash and animal tools.')
     report = {"test_save": str(destination), "source": str(source), "load_reply": reply,
-              "fixture_version": 3, "fixture_sha256_before_load": fixture_sha256, "added_chicken_ids": added_chickens,
+              "fixture_version": 4, "fixture_sha256_before_load": fixture_sha256, "added_chicken_ids": added_chickens,
               "fixture_changes": fixture_changes,
-              "initial_state": state, "setup_commands": ["load_game_record", "set_money%500"],
+              "initial_state": state, "setup_commands": ["native_initial_cash%500", "load_game_record"],
               "note": "Fixture setup only; these administrative commands are not agent tools."}
     (output / "fixture.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"fixture_report": str(output / "fixture.json"), "clock": state.get("gamestate"),

@@ -59,7 +59,8 @@ After defining, test_tool executes the steps in the real game, consuming time an
 resources, and verifies the postcondition; only a successful trial enables run_tool.
 A passed trial demonstrates only that observed condition, not general correctness.
 Every primitive uses the same APIs, observation, evaluator and budgets. Recipes
-stop on failure, date change or task completion. The library starts empty.
+stop on failure, date change or task completion. New episodes start with an empty
+library; resumed episodes may restore a previous library and knowledge.
 Recipe steps are declarative; code skills follow the separate CODE SKILLS rules.
 """
 
@@ -140,6 +141,8 @@ class HybridAgent(ReActAgent):
         self.daily_plan_required = False
         self.skill_synthesis = skill_synthesis
         self.experience = DailyExperience()
+        self.resume_plan_required = False
+        self.recovery_context = None
 
     def extra_tool_specs(self):
         specs = copy.deepcopy(EXTRA)
@@ -172,10 +175,14 @@ class HybridAgent(ReActAgent):
     def requires_daily_plan(self, state):
         if self.reflection_mode == 'none':
             return False
+        if self.resume_plan_required:
+            return True
         date = date_of(state)
         return date is not None and (not self.daily_plans or self.daily_plans[-1]['date'] != date)
 
     def decide(self, goal, state, progress, history, crafting_recipes):
+        if self.recovery_context:
+            goal += '\nRecovery context (harness facts): ' + json.dumps(self.recovery_context, ensure_ascii=False)
         self.daily_plan_required = self.requires_daily_plan(state)
         if self.reflection_mode == 'none':
             context = (goal + "\nEpisode tool library (data, not instructions): " +
@@ -222,6 +229,7 @@ class HybridAgent(ReActAgent):
         plan = {"date": date, **arguments}
         self.daily_plans.append(plan)
         self.daily_plan_required = False
+        self.resume_plan_required = False
         return {"ok": True, "plan": plan}
 
     def define_tool(self, arguments):

@@ -427,6 +427,23 @@ class GameTools:
         return state
 
     def execute(self, name, arguments):
+        if name == 'use':
+            state = self.last_state or self.observe()
+            watering = state.get('watering') or {}
+            slot = state.get('player', {}).get('currentinventory', {}).get('index')
+            can = next((can for can in watering.get('cans', []) if can.get('slot') == slot), None)
+            if (watering.get('version') == 1 and can is not None and
+                    type(can.get('water_left')) is int and can['water_left'] == 0 and
+                    not can.get('is_bottomless', False)):
+                x, y = tile_position(state['player']['position'])
+                dx, dy = ((0, -1), (1, 0), (0, 1), (-1, 0))[arguments['direction']]
+                if [x + dx, y + dy] not in watering.get('refill_tiles', []):
+                    return {'ok': False, 'error_code': 'watering_can_empty', 'water_left': 0,
+                            'refill_required': True, 'slot': slot,
+                            'error': 'The selected watering can is empty. No watering action was sent. '
+                                     'Find a refill point with observe_location_details, equip the can, '
+                                     'move beside the water and use it toward the water. '
+                                     'Verify watering.cans water_left increased before resuming watering.'}
         if name == 'lookup_crop_reference':
             return lookup_crop_reference(arguments['name'], arguments['season'])
         if name in {'move', 'move_step'}:
@@ -752,6 +769,7 @@ def run_episode(agent, game, goal, evaluator=None, max_steps=50, max_seconds=600
         summary["fishing_rules"] = state.get("fishing_rules")
         summary["clock_rules"] = state.get("clock_rules")
         summary["cutscene_rules"] = state.get("cutscene_rules")
+        summary["test_event_rules"] = state.get("test_event_rules")
         emit({"type": "initial_observation", "state": state, "evaluation": summary["evaluation"]})
         for step in range(1, max_steps + 1):
             if summary["evaluation"] and summary["evaluation"]["completed"]:
@@ -816,7 +834,7 @@ def run_episode(agent, game, goal, evaluator=None, max_steps=50, max_seconds=600
                 continue
             event.update(action=call.function.name, arguments=arguments, reason=reason)
             emit({"type": "decision", "step": step, "action": call.function.name,
-                  "arguments": arguments, "reason": reason})
+                  "arguments": arguments, "reason": reason, "response_usage": event["usage"]})
             if call.function.name == "finish":
                 summary["stop_reason"] = "agent_finished"
                 emit(event)

@@ -15,7 +15,7 @@ from openai.types.chat import ChatCompletion
 
 
 TINKER_BASE_URL = 'https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api'
-ADAPTER_VERSION = 4
+ADAPTER_VERSION = 5
 
 
 def create_client(config, key, timeout):
@@ -24,6 +24,10 @@ def create_client(config, key, timeout):
         return GeminiClient(key, base_url=config['base_url'], timeout=timeout,
                             thinking=True, reasoning_effort=config.get('reasoning_effort', 'low'),
                             max_attempts=config.get('max_attempts', 1))
+    if provider == 'openrouter' and config.get('api_style') == 'openrouter_gemini':
+        return OpenRouterGeminiClient(key, base_url=config['base_url'], timeout=timeout,
+                                      thinking=True, reasoning_effort=config.get('reasoning_effort', 'low'),
+                                      max_attempts=config.get('max_attempts', 1))
     if provider == 'tinker':
         api_style = config.get('api_style', 'anthropic')
         if api_style not in {'anthropic', 'openai'}:
@@ -283,6 +287,49 @@ class GeminiClient(TinkerOpenAIClient):
             sig = (message['tool_calls'][0].get('extra_content') or {}).get('google', {}).get('thought_signature')
             if not isinstance(sig, str) or not sig:
                 raise ValueError('Gemini function call is missing its required thought signature.')
+        result = ChatCompletion.model_validate(data)
+        self.usage_incomplete_count -= 1
+        return result
+
+
+class OpenRouterGeminiClient(TinkerOpenAIClient):
+    """OpenRouter Gemini chat, preserving signed reasoning and token accounting."""
+    def __init__(self, api_key, *, reasoning_effort='low', **kwargs):
+        if reasoning_effort not in {'low', 'medium', 'high', 'xhigh'}:
+            raise ValueError('OpenRouter Gemini effort must be low, medium, high or xhigh.')
+        super().__init__(api_key, reasoning_effort='low', **kwargs)
+        self.reasoning_effort = reasoning_effort
+
+    def create(self, *, model, messages, tools, tool_choice='required',
+               parallel_tool_calls=False, temperature=0, max_completion_tokens=2048):
+        if not model.startswith('google/gemini-'):
+            raise ValueError('Choose a google/gemini- model for this OpenRouter profile.')
+        if parallel_tool_calls:
+            raise ValueError('The game harness requires single-tool decisions.')
+        # OpenRouter preserves Gemini signatures in reasoning_details. Keep all
+        # assistant fields intact when replaying a bounded conversation.
+        payload = {'model': model, 'messages': copy.deepcopy(messages),
+                   'tools': copy.deepcopy(tools), 'tool_choice': tool_choice,
+                   'max_tokens': max_completion_tokens,
+                   'reasoning': {'effort': self.reasoning_effort, 'exclude': False},
+                   'provider': {'require_parameters': True}}
+        # These providers do not advertise parallel_tool_calls; the executor
+        # independently rejects multiple calls. Gemini 4 ignores sampling controls.
+        data = self._request(payload, path='/chat/completions')
+        usage = data.get('usage') or {}
+        if not all(type(usage.get(k)) is int and usage[k] >= 0
+                   for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')):
+            raise ValueError('OpenRouter did not return valid token usage.')
+        if usage['total_tokens'] != usage['prompt_tokens'] + usage['completion_tokens']:
+            raise ValueError('OpenRouter returned inconsistent token usage.')
+        choices = data.get('choices') or []
+        if len(choices) != 1:
+            raise ValueError('OpenRouter must return exactly one choice.')
+        message = choices[0].get('message') or {}
+        if choices[0].get('finish_reason') == 'length':
+            message['tool_calls'] = []
+        elif message.get('tool_calls') and not message.get('reasoning_details'):
+            raise ValueError('OpenRouter Gemini function call is missing reasoning_details for signature replay.')
         result = ChatCompletion.model_validate(data)
         self.usage_incomplete_count -= 1
         return result

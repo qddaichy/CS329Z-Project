@@ -1,0 +1,11 @@
+{
+    "provider": "openrouter",
+    "key_var": "OPENROUTER_API_KEY",
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_style": "openrouter_gemini",
+    "comp_model": "google/gemini-4-hydrogen",
+    "thinking": true,
+    "reasoning_effort": "low",
+    "max_attempts": 3,
+    "is_azure": false
+}

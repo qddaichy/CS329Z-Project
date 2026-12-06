@@ -51,6 +51,8 @@ public sealed class ModEntry : Mod
         MethodInfo observe = AccessTools.Method(api, "observe_v2")
             ?? throw new MissingMethodException("observe_v2");
         var harmony = new Harmony(ModManifest.UniqueID);
+        SaveSlotIsolation.Initialize(helper, harmony);
+        TestEventPolicy.Initialize(helper, harmony, config.SkipAllTestEvents, Monitor);
         harmony.Patch(AccessTools.Method(actions, "StartAutoPathing"),
             prefix: new HarmonyMethod(typeof(PathfindingThreadGuard), nameof(PathfindingThreadGuard.Before)),
             postfix: new HarmonyMethod(typeof(PathfindingThreadGuard), nameof(PathfindingThreadGuard.After)));
@@ -83,6 +85,189 @@ public sealed class ModEntry : Mod
         harmony.Patch(AccessTools.Method(typeof(Game1), "tryToCheckAt", new[] { typeof(Vector2), typeof(Farmer) }),
             prefix: new HarmonyMethod(typeof(InteractionTarget), nameof(InteractionTarget.CheckFacingTile)));
         Monitor.Log("State-only observation enabled: state:<radius>, menu, world, crops (no image).", LogLevel.Info);
+    }
+}
+
+// StarDojo loads arbitrary folder names, but vanilla derives later saves from
+// its internal save name + unique ID. Keep harness-created copies in their own
+// slot without changing the ID (which also seeds gameplay randomness).
+internal static class SaveSlotIsolation
+{
+    public static bool IsolatedSession { get; private set; }
+    private static string? PendingSlot;
+    private static IEnumerator<int>? MorningSave;
+    public static bool IsSaving => MorningSave != null;
+    public static string? SaveError;
+
+    public static object RequestMorningSave()
+    {
+        string name = Game1.GetSaveGameName();
+        if (!Context.IsWorldReady || Game1.timeOfDay > 610 || !Game1.paused ||
+            (Game1.activeClickableMenu != null && Game1.activeClickableMenu is not LevelUpMenu) ||
+            !(name.StartsWith("CS329ZResume", StringComparison.Ordinal) || name.StartsWith("CS329ZProfit", StringComparison.Ordinal)))
+            return new { ok = false, error = "Morning persistence requires a paused isolated slot at 06:00/06:10, with no menu or a pending level-up menu." };
+        if (MorningSave == null)
+        {
+            SaveError = null;
+            MorningSave = SaveGame.Save();
+        }
+        return new { ok = true };
+    }
+
+    public static void BeforeLoad(string __0)
+    {
+        PendingSlot = Path.GetFileName(__0) == __0 &&
+            (__0.StartsWith("CS329ZResume", StringComparison.Ordinal) ||
+             __0.StartsWith("CS329ZProfit", StringComparison.Ordinal)) ? __0 : null;
+        IsolatedSession = PendingSlot != null;
+        if (PendingSlot != null)
+        {
+            // Direct API loads don't reset the previous world's UI. Discard
+            // that UI without acknowledging it; pending levels of the incoming
+            // player are independently restored from its native save.
+            Game1.activeClickableMenu = null;
+            Game1.endOfNightMenus.Clear();
+        }
+    }
+
+    public static void Initialize(IModHelper helper, Harmony harmony)
+    {
+        helper.Events.GameLoop.ReturnedToTitle += (_, _) => IsolatedSession = false;
+        helper.Events.GameLoop.UpdateTicked += (_, _) => {
+            if (MorningSave == null) return;
+            try
+            {
+                if (MorningSave.MoveNext()) return;
+            }
+            catch (Exception error) { SaveError = error.Message; }
+            MorningSave.Dispose();
+            MorningSave = null;
+        };
+        harmony.Patch(AccessTools.Method(typeof(SaveGame), "Load", new[] { typeof(string) }),
+            prefix: new HarmonyMethod(typeof(SaveSlotIsolation), nameof(BeforeLoad)));
+        helper.Events.GameLoop.SaveLoaded += (_, _) => {
+            string suffix = "_" + Game1.uniqueIDForThisGame;
+            if (PendingSlot is string slot && slot.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                Game1.SetSaveName(slot[..^suffix.Length]);
+                Game1.saveOnNewDay = true;
+                Game1.options.pauseWhenOutOfFocus = false;
+                // Direct SaveGame.Load restores newLevels but doesn't rebuild
+                // the corresponding overnight UI. Recreate the native screens
+                // from that queue; no choices are acknowledged here.
+                var levels = Game1.player.newLevels.ToArray();
+                for (int index = levels.Length - 1; index >= 1; index--)
+                    Game1.endOfNightMenus.Push(new LevelUpMenu(levels[index].X, levels[index].Y));
+                if (levels.Length > 0)
+                    Game1.activeClickableMenu = new LevelUpMenu(levels[0].X, levels[0].Y);
+            }
+            PendingSlot = null;
+        };
+    }
+}
+
+// Calendar and entry gates, rather than force-ending a festival (which would
+// advance the clock to 22:00 and process production). Only isolated harness saves
+// use this rule. Story scenes retain the game's ordinary skip handler.
+internal static class TestEventPolicy
+{
+    public static bool Enabled;
+    [ThreadStatic] private static bool NativeProbe;
+    public static bool Active => Enabled && SaveSlotIsolation.IsolatedSession && !NativeProbe;
+    public static int Suppressed;
+    public static bool TestSlotName(string name) => name.StartsWith("CS329ZResume", StringComparison.Ordinal) ||
+                                                   name.StartsWith("CS329ZProfit", StringComparison.Ordinal);
+
+    public static bool DenyBool(MethodBase __originalMethod, object[] __args, ref bool __result)
+    {
+        if (!Active) return true;
+        var parameters = __originalMethod.GetParameters();
+        for (int i = 0; i < parameters.Length; i++)
+            if (parameters[i].ParameterType.IsByRef)
+            {
+                Type type = parameters[i].ParameterType.GetElementType()!;
+                __args[i] = type.IsValueType ? Activator.CreateInstance(type)! : null!;
+            }
+        __result = false;
+        Suppressed++;
+        return false;
+    }
+
+    public static bool NoWedding(ref Event? __result)
+    {
+        if (!Active) return true;
+        __result = null;
+        Suppressed++;
+        return false;
+    }
+
+    public static bool NoPassiveSetup()
+    {
+        if (!Active) return true;
+        Game1.netWorldState.Value.ActivePassiveFestivals.Clear();
+        return false;
+    }
+
+    public static object Describe() => new { version = 1, skip_all_test_events = Enabled,
+        active = Enabled && SaveSlotIsolation.IsolatedSession, scope = "isolated_test_saves",
+        festivals = "disabled_before_entry", passive_festivals = "disabled",
+        weddings = "disabled_before_entry", story_cutscenes = "native_skip_handler",
+        dates_and_clock = "unchanged", festival_rewards = "not_granted", suppressed_checks = Suppressed };
+
+    // Read-only harness check: exercise every date and every passive-festival
+    // identifier using both native rules and the currently scoped policy.
+    public static object Probe()
+    {
+        var rows = new List<object>();
+        int nativeFestivals = 0, enabledFestivals = 0, nativePassive = 0, enabledPassive = 0;
+        try
+        {
+            foreach (Season season in Enum.GetValues<Season>())
+                for (int day = 1; day <= 28; day++)
+                {
+                    NativeProbe = true;
+                    bool native = Utility.isFestivalDay(day, season);
+                    bool passive = Utility.IsPassiveFestivalDay(day, season, null);
+                    NativeProbe = false;
+                    bool current = Utility.isFestivalDay(day, season);
+                    bool currentPassive = Utility.IsPassiveFestivalDay(day, season, null);
+                    nativeFestivals += native ? 1 : 0;
+                    enabledFestivals += current ? 1 : 0;
+                    nativePassive += passive ? 1 : 0;
+                    enabledPassive += currentPassive ? 1 : 0;
+                    if (native || passive)
+                        rows.Add(new { season = season.ToString(), day, native_festival = native,
+                            native_passive = passive, effective_festival = current, effective_passive = currentPassive });
+                }
+        }
+        finally { NativeProbe = false; }
+        return new { rules = Describe(), native_festival_dates = nativeFestivals,
+            effective_festival_dates = enabledFestivals, native_passive_dates = nativePassive,
+            effective_passive_dates = enabledPassive, dates = rows,
+            ordinary_save_scoped_out = !TestSlotName("StarDojo_396780002") };
+    }
+
+    public static void Initialize(IModHelper helper, Harmony harmony, bool enabled, IMonitor monitor)
+    {
+        Enabled = enabled;
+        var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        foreach (var method in typeof(Utility).GetMethods(flags).Where(method => method.ReturnType == typeof(bool) &&
+            method.Name is "isFestivalDay" or "IsPassiveFestivalDay" or "IsPassiveFestivalOpen" or "TryGetPassiveFestivalDataForDay"))
+            harmony.Patch(method, prefix: new HarmonyMethod(typeof(TestEventPolicy), nameof(DenyBool)));
+        foreach (var method in typeof(Event).GetMethods(flags).Where(method => method.Name == "tryToLoadFestival" && method.ReturnType == typeof(bool)))
+            harmony.Patch(method, prefix: new HarmonyMethod(typeof(TestEventPolicy), nameof(DenyBool)));
+        harmony.Patch(AccessTools.Method(typeof(Game1), "getAvailableWeddingEvent"),
+            prefix: new HarmonyMethod(typeof(TestEventPolicy), nameof(NoWedding)));
+        foreach (string name in new[] { "PerformPassiveFestivalSetup", "UpdatePassiveFestivalStates" })
+            harmony.Patch(AccessTools.Method(typeof(Game1), name),
+                prefix: new HarmonyMethod(typeof(TestEventPolicy), nameof(NoPassiveSetup)));
+        helper.Events.GameLoop.SaveLoaded += (_, _) => {
+            Suppressed = 0;
+            if (Active) Game1.netWorldState.Value.ActivePassiveFestivals.Clear();
+        };
+        helper.Events.GameLoop.DayStarted += (_, _) => {
+            if (Active) monitor.Log($"Test event policy: festivals/passive festivals/weddings disabled on {Game1.season} {Game1.dayOfMonth}; date and clock unchanged.", LogLevel.Info);
+        };
     }
 }
 
@@ -336,6 +521,7 @@ public sealed class ModConfig
 {
     public bool AutoCatchFishing { get; set; } = true;
     public bool AutoSkipCutscenes { get; set; } = true;
+    public bool SkipAllTestEvents { get; set; } = true;
     public double TimeSpeedMultiplier { get; set; } = 2;
 }
 
@@ -359,7 +545,7 @@ internal static class CutsceneSkip
 
     internal static void Update()
     {
-        if (!Enabled || !Context.IsWorldReady || !Game1.eventUp || Game1.CurrentEvent == null)
+        if (!(Enabled || TestEventPolicy.Active) || !Context.IsWorldReady || !Game1.eventUp || Game1.CurrentEvent == null)
         {
             Current = null; Ticks = 0; Tried = false;
             return;
@@ -369,7 +555,7 @@ internal static class CutsceneSkip
         {
             Current = scene; Ticks = 0; Tried = false;
         }
-        if (scene.isFestival || scene.isWedding || Tried || ++Ticks < 5) return;
+        if (scene.isFestival || (scene.isWedding && !TestEventPolicy.Active) || Tried || ++Ticks < 5) return;
         Tried = true;
         Attempted++;
         try
@@ -559,6 +745,50 @@ internal static class StateObservation
         return new { available = true, scope = "farm_original_mod", farm = data };
     }
 
+    private static object WateringState(int radius)
+    {
+        var cans = Game1.player.Items.Select((item, slot) => item is WateringCan can ? new {
+            slot, water_left = can.WaterLeft, capacity = can.waterCanMax,
+            is_bottomless = can.IsBottomless
+        } : null).Where(can => can != null).ToArray();
+        var location = Game1.currentLocation;
+        var p = Game1.player.TilePoint;
+        var refillTiles = new List<int[]>();
+        int width = location.Map.Layers[0].LayerWidth, height = location.Map.Layers[0].LayerHeight;
+        for (int y = Math.Max(0, p.Y - radius); y <= Math.Min(height - 1, p.Y + radius); y++)
+            for (int x = Math.Max(0, p.X - radius); x <= Math.Min(width - 1, p.X + radius); x++)
+                if (location.CanRefillWateringCanOnTile(x, y)) refillTiles.Add(new[] { x, y });
+        return new { version = 1, available = true, scope = "visible_radius_tiles", cans, refill_tiles = refillTiles };
+    }
+
+    private static object RefillPoints(GameLocation location)
+    {
+        var points = new List<(int X, int Y, int WaterX, int WaterY, int Direction, int Distance)>();
+        int width = location.Map.Layers[0].LayerWidth, height = location.Map.Layers[0].LayerHeight;
+        var p = Game1.player.TilePoint;
+        var offsets = new[] { new Point(0, -1), new Point(1, 0), new Point(0, 1), new Point(-1, 0) };
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                if (location.isWaterTile(x, y) || !location.isTilePassable(new Vector2(x, y)) ||
+                    location.Objects.ContainsKey(new Vector2(x, y))) continue;
+                var box = Game1.player.GetBoundingBox();
+                box.Offset(x * Game1.tileSize - (int)Game1.player.Position.X,
+                           y * Game1.tileSize - (int)Game1.player.Position.Y);
+                if (location.isCollidingPosition(box, Game1.viewport, true, 0, false,
+                        Game1.player, true, false, false, true)) continue;
+                for (int direction = 0; direction < offsets.Length; direction++)
+                {
+                    int wx = x + offsets[direction].X, wy = y + offsets[direction].Y;
+                    if (wx >= 0 && wy >= 0 && wx < width && wy < height && location.CanRefillWateringCanOnTile(wx, wy))
+                        points.Add((x, y, wx, wy, direction, Math.Abs(x - p.X) + Math.Abs(y - p.Y)));
+                }
+            }
+        return points.OrderBy(point => point.Distance).ThenBy(point => point.Y).ThenBy(point => point.X)
+            .Take(8).Select(point => new { stand_position = new[] { point.X, point.Y },
+                water_position = new[] { point.WaterX, point.WaterY }, use_direction = point.Direction }).ToArray();
+    }
+
     private static object LocationDetails()
     {
         if (!Context.IsWorldReady || Game1.currentLocation == null)
@@ -581,6 +811,8 @@ internal static class StateObservation
                     right = box.Right / Game1.tileSize, bottom = box.Bottom / Game1.tileSize } };
         }).ToList();
         return new { available = true, scope = "current_location", location = location.NameOrUniqueName,
+            refill_points = RefillPoints(location),
+            refill_points_scope = "Up to eight nearby candidates from the loaded location; reachability is not guaranteed. Equip a watering can, stand on stand_position and use toward water_position; verify water_left afterward.",
             doors, exits = ExitData(location), counters = counters.Where(pair => pair.Key == location.Name).Select(pair => new {
                 name = pair.Key + " Counter", position = pair.Value
             }).ToList(), furniture,
@@ -1145,6 +1377,30 @@ internal static class StateObservation
         string sizeS = __0;
         // Ordinary numeric requests continue through the original image API.
         var settings = new JsonSerializerSettings { ReferenceLoopHandling = ReferenceLoopHandling.Ignore };
+        // Harness-only metadata, deliberately absent from the agent allowlist.
+        if (sizeS == "save_info")
+        {
+            __result = JsonConvert.SerializeObject(new { version = 1,
+                available = Context.IsWorldReady,
+                save_path = Context.IsWorldReady ? Constants.CurrentSavePath : null,
+                saving = SaveSlotIsolation.IsSaving || Game1.activeClickableMenu is SaveGameMenu,
+                save_error = SaveSlotIsolation.SaveError,
+                save_on_new_day = Game1.saveOnNewDay,
+                menu_type = Game1.activeClickableMenu?.GetType().Name,
+                pending_levels = Context.IsWorldReady ? Game1.player.newLevels.Select(level => new[] { level.X, level.Y }).ToArray() : null,
+                paused = Game1.paused, time = Game1.timeOfDay }, settings);
+            return false;
+        }
+        if (sizeS == "checkpoint_save")
+        {
+            __result = JsonConvert.SerializeObject(SaveSlotIsolation.RequestMorningSave(), settings);
+            return false;
+        }
+        if (sizeS == "test_event_probe")
+        {
+            __result = JsonConvert.SerializeObject(TestEventPolicy.Probe(), settings);
+            return false;
+        }
         if (sizeS == "clock_debug")
         {
             __result = JsonConvert.SerializeObject(new { available = Context.IsWorldReady,
@@ -1293,6 +1549,7 @@ internal static class StateObservation
             Menu = MenuState(false),
             GameState = GameTime.Invoke(null, null),
             Farming = FarmingState(),
+            Watering = WateringState(radius),
             Entities = NearbyEntities(),
             Combat = CombatStats(),
             Navigation = new { version = 2, location_id = Game1.currentLocation.NameOrUniqueName,
@@ -1300,6 +1557,7 @@ internal static class StateObservation
                 api_path_active = PathfindingThreadGuard.HasActiveRequest,
                 controller_attached = Game1.player.controller != null },
             clock_rules = new { time_speed_multiplier = ClockSpeed.Multiplier },
+            test_event_rules = TestEventPolicy.Describe(),
             cutscene_rules = new { auto_skip_cutscenes = CutsceneSkip.Enabled,
                 scope = "nonfestival_nonwedding_story_events", attempts = CutsceneSkip.Attempted,
                 skip_handler_returns = CutsceneSkip.Skipped, errors = CutsceneSkip.Failed },

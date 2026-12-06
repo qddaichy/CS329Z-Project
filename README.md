@@ -50,6 +50,10 @@ python -m project.tools.install_mod --restart
 ```
 
 This builds and installs **StateOnlyMod**, then starts SMAPI on port **10783**.
+Version **1.2.0+** disables festivals, passive seasonal events, and wedding
+triggers in isolated test saves (`SkipAllTestEvents=true`); story scenes are
+automatically skipped. Festival dates remain normal working days, with no event
+rewards or artificial date/time jump. Ordinary saves keep their original rules.
 Wait for the title screen and confirm both `StardojoMod` and `StarDojo State Only`
 loaded successfully.
 
@@ -73,13 +77,13 @@ objective, with limits of 500 model decisions, 500 primitive actions, and 90 min
 
 ```powershell
 # Agent A: skill baseline
-python -m project.run_hybrid --provider openai --profit-days 5 --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
+python -m project.run_hybrid --provider openai --profit-days 5 --day-checkpoints --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
 
 # Agent B: daily reflection
-python -m project.run_hybrid_reflection --provider openai --profit-days 5 --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
+python -m project.run_hybrid_reflection --provider openai --profit-days 5 --day-checkpoints --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
 
 # Agent C: economic beliefs
-python -m project.run_hybrid_economics --provider openai --profit-days 5 --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
+python -m project.run_hybrid_economics --provider openai --profit-days 5 --day-checkpoints --max-steps 500 --max-primitive-actions 500 --max-seconds 5400
 ```
 
 Run agents **one at a time**, reloading the fixture before switching agents.
@@ -92,6 +96,32 @@ Inspect `summary.json` for cash, success, and stop reason; `trajectory.jsonl`
 records actions and observations. For the five-day task, success means reaching
 the deadline, not proving optimal profit. Hybrid runs also save `tools.json`,
 `learning.json`, and `daily_evidence.json`.
+
+## Resume after an interruption
+
+The commands above back up each morning's native save and save agent memory after
+each action. If the model fails or the game closes, run:
+
+```powershell
+python -m project.tools.resume_experiment "runs/hybrid_economics/<interrupted-run>"
+```
+
+Use the actual run folder (A/B work too). This loads a **new save copy** at the
+latest recorded day's start and continues with the latest skills, reflections,
+and economic knowledge. Failed-attempt actions are marked as rolled back; B/C
+replan against the restored world. The original model settings and experiment
+deadline are retained. Each attempt gets a new report folder and fresh action/time
+budgets; cumulative model usage includes previous attempts.
+
+Optional flags: `--day 1-spring-02` selects a saved morning; `--memory day-start`
+also rolls learning back to that morning; `--restore-only` checks loading and
+memory without calling a model. Do not rerun fixture preparation before resuming.
+If needed, rebuild/reinstall the updated companion in step 3 (version 1.2.0+).
+Pending level-ups and profession choices survive morning saves and recovery.
+The unattended controller stops on invalid checkpoint rules instead of repeatedly
+spending API calls replaying the same day.
+Older supervised runs can use `--import-legacy` only when their original fixture
+is still unchanged and verifiable; otherwise their day start cannot be recovered.
 
 ## Optional quick checks
 
@@ -106,6 +136,14 @@ For offline tests without the game or an API key:
 
 ```powershell
 python -m unittest discover -s project/checks -p "check_*.py"
+```
+
+To verify 15 real game days, including a level-up and an injected interruption,
+stop any active experiment and run the scripted check below. It creates a
+disposable farm, uses no model API, and writes its report under `.tools/`:
+
+```powershell
+python -m project.tools.verify_overnight_recovery
 ```
 
 Built on [StarDojo](https://github.com/StarDojo2025/stardojo).
